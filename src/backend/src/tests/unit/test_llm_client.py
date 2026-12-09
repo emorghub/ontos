@@ -11,6 +11,7 @@ def _make_settings(**overrides):
     s.DATABRICKS_TOKEN = overrides.get("token", "dapi-test")
     s.DATABRICKS_HOST = overrides.get("host", "https://test.databricks.com")
     s.LLM_BASE_URL = overrides.get("base_url", "")
+    s.LLM_API_KEY = overrides.get("api_key", None)
     return s
 
 
@@ -22,6 +23,24 @@ class TestCreateOpenaiClient:
 
         mock_openai_cls.assert_called_once()
         assert mock_openai_cls.call_args[1]["api_key"] == "obo-token"
+
+    @patch("src.common.llm_client.OpenAI")
+    def test_llm_api_key_overrides_user_and_settings_tokens(self, mock_openai_cls):
+        settings = _make_settings(token="pat-token", api_key="sk-litellm")
+        create_openai_client(settings, user_token="obo-token")
+
+        assert mock_openai_cls.call_args[1]["api_key"] == "sk-litellm"
+
+    @patch.dict("os.environ", {}, clear=True)
+    @patch("src.common.llm_client.OpenAI")
+    def test_llm_api_key_works_without_databricks_token(self, mock_openai_cls):
+        settings = _make_settings(token=None, api_key="sk-litellm", base_url="http://localhost:4000")
+        settings.DATABRICKS_TOKEN = None
+        create_openai_client(settings)
+
+        kwargs = mock_openai_cls.call_args[1]
+        assert kwargs["api_key"] == "sk-litellm"
+        assert kwargs["base_url"] == "http://localhost:4000"
 
     @patch("src.common.llm_client.OpenAI")
     def test_falls_back_to_settings_token(self, mock_openai_cls):

@@ -24,6 +24,9 @@ def create_openai_client(
     """Create an OpenAI client authenticated against a Databricks serving endpoint.
 
     Token resolution order:
+      0. ``settings.LLM_API_KEY`` (explicit key for a non-Databricks
+         OpenAI-compatible endpoint such as a LiteLLM proxy or OpenAI; when set
+         it is always used and Databricks credentials are ignored)
       1. ``user_token`` (OBO / per-request token in Databricks Apps)
       2. ``settings.DATABRICKS_TOKEN`` or ``DATABRICKS_TOKEN`` env var (local dev PAT)
       3. Databricks SDK default config (``~/.databrickscfg`` / service-principal)
@@ -41,7 +44,8 @@ def create_openai_client(
         RuntimeError: If no token can be resolved or no base URL is available.
     """
 
-    token = user_token
+    api_key = getattr(settings, "LLM_API_KEY", None)
+    token = api_key or user_token
 
     if not token:
         token = settings.DATABRICKS_TOKEN or os.environ.get("DATABRICKS_TOKEN")
@@ -89,7 +93,7 @@ def create_openai_client(
             "LLM_BASE_URL not configured and cannot be derived from DATABRICKS_HOST."
         )
 
-    token_source = "user_token" if user_token else "settings/env"
+    token_source = "LLM_API_KEY" if api_key else ("user_token" if user_token else "settings/env")
     logger.info("Creating OpenAI client — base_url=%s, auth=%s", base_url, token_source)
 
     return OpenAI(api_key=token, base_url=base_url)

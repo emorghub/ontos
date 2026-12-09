@@ -226,6 +226,7 @@ class Settings(BaseSettings):
     LLM_ENABLED: bool = Field(False, env='LLM_ENABLED')
     LLM_ENDPOINT: Optional[str] = Field(None, env='LLM_ENDPOINT')  # Databricks serving endpoint name (e.g., 'databricks-claude-sonnet-4-5')
     LLM_BASE_URL: Optional[str] = Field(None, env='LLM_BASE_URL')  # Databricks base URL (e.g., 'https://your-workspace.cloud.databricks.com/serving-endpoints')
+    LLM_API_KEY: Optional[str] = Field(None, env='LLM_API_KEY')  # API key for a non-Databricks OpenAI-compatible endpoint (e.g. LiteLLM proxy, OpenAI). Overrides Databricks tokens for LLM calls.
     LLM_SYSTEM_PROMPT: Optional[str] = Field(None, env='LLM_SYSTEM_PROMPT')  # User-configurable Data Steward role prompt
     LLM_DISCLAIMER_TEXT: Optional[str] = Field(
         "This feature uses AI to analyze data assets. AI-generated content may contain errors. "
