@@ -1,66 +1,160 @@
 bundle:
   name: ontos
 
+# Lakebase (Autoscaling) + Unity Catalog + LiteLLM gateway deployment.
+# Frontend must be built first so that src/backend/static exists:  cd src && npm run build
+# (static/ is gitignored, so it is synced explicitly; the .prebuilt marker makes the
+# app's build step reuse it instead of rebuilding the frontend on Databricks.)
+sync:
+  include:
+    - backend/static/**
+    - backend/static/.prebuilt
+
 variables:
   sql_warehouse_id:
     description: "ID of the SQL warehouse to use"
     lookup:
-      warehouse: "default"
+      warehouse: "Serverless Starter Warehouse"
   catalog_name:
-    description: "Name of the catalog to use"
-    default: "app_data"
+    description: "Unity Catalog catalog for app data"
+    default: "ontos"
   schema_name:
-    description: "Name of the schema to use"
-    default: "app_ontos"
+    description: "Schema for app data; also used as the Postgres schema"
+    default: "ontos"
   volume_name:
-    description: "Name of the volume to use"
-    default: "app_files"
+    description: "Volume for app files (audit logs, outputs, persona override)"
+    default: "ontos"
+  lakebase_branch:
+    description: "Lakebase branch the app connects to"
+    default: "projects/ontos-db/branches/production"
+  lakebase_database:
+    description: "Lakebase database on that branch"
+    default: "projects/ontos-db/branches/production/databases/app-ontos"
+  env_name:
+    description: "Value of the ENV setting (DEV or PROD)"
+    default: "DEV"
+  llm_base_url:
+    description: "OpenAI-compatible base URL (LiteLLM gateway)"
+    default: "https://gateway.azure.enablerminds.com"
+  llm_model:
+    description: "Model name served by the gateway"
+    default: "gpt-4.1"
+  llm_secret_scope:
+    description: "Secret scope holding the LiteLLM API key"
+    default: "ontos"
+  llm_secret_key:
+    description: "Secret key holding the LiteLLM API key"
+    default: "llm-api-key"
+  test_token_secret_key:
+    description: "Secret key holding TEST_USER_TOKEN (same scope as the LLM key)"
+    default: "test-user-token"
   app_config:
     type: complex
-    description: "Configuration for Ontos"
+    description: "Ontos runtime configuration (replaces src/app.yaml)"
     default:
       command:
-        - "uvicorn"
-        - "src.app:app"
-        - "--host"
-        - "0.0.0.0"
-        - "--port"
-        - "8000"
+        - python
+        - backend/src/app.py
       env:
-        - name: "DATABRICKS_WAREHOUSE_ID"
-          value: ${var.sql_warehouse_id}
-        - name: "DATABRICKS_CATALOG"
-          value: ${var.catalog_name}
-        - name: "DATABRICKS_SCHEMA"
+        - name: ENV
+          value: ${var.env_name}
+        - name: APP_DEMO_MODE
+          value: "false"
+        # Keep "false". "true" drops the Postgres schema on every start.
+        - name: APP_DB_DROP_ON_START
+          value: "false"
+        - name: PYTHONPATH
+          value: ./backend
+        - name: PYTHONUNBUFFERED
+          value: "1"
+        - name: FRONTEND_STATIC_DIR
+          value: ./static
+        - name: PGSCHEMA
           value: ${var.schema_name}
-        - name: "DATABRICKS_VOLUME"
-          value: ${var.volume_name}
+        - name: POSTGRES_HOST
+          value_from: database
+        - name: DATABRICKS_CATALOG
+          value: ${var.catalog_name}
+        - name: DATABRICKS_SCHEMA
+          value: ${var.schema_name}
+        - name: DATABRICKS_WAREHOUSE_ID
+          value_from: sql-warehouse
+        # Resolves to /Volumes/<catalog>/<schema>/<volume>
+        - name: DATABRICKS_VOLUME
+          value_from: volume
+        - name: APP_ADMIN_DEFAULT_GROUPS
+          value: '["admins"]'
+        - name: APP_AUDIT_LOG_DIR
+          value: audit_logs
+        - name: LLM_ENABLED
+          value: "True"
+        - name: LLM_BASE_URL
+          value: ${var.llm_base_url}
+        - name: LLM_ENDPOINT
+          value: ${var.llm_model}
+        - name: LLM_API_KEY
+          value_from: llm-api-key
+        # TEST PERSONAS (demo only): enables per-request impersonation.
+        # REMOVE this entry and the test-user-token resource for real production.
+        - name: TEST_USER_TOKEN
+          value_from: test-user-token
 
 resources:
   apps:
     ontos:
-      name: "ontos"
-      description: "Ontos"
+      name: "ontos-${bundle.target}"
+      description: "Ontos (${bundle.target})"
       source_code_path: "."
       config: ${var.app_config}
+      # Scopes of the per-user (on-behalf-of) token (valid names per the Databricks
+      # Apps auth docs). Unity Catalog scopes are read-only. Only catalogs, schemas, tables
+      # and connections have documented scopes; volumes, functions and registered models
+      # do not, so listing those in the Schema Importer may still fail.
+      user_api_scopes:
+        - sql
+        - files
+        - genie
+        - catalog.connections:read
+        - catalog.catalogs:read
+        - catalog.schemas:read
+        - catalog.tables:read
       resources:
-        - name: "sql-warehouse"
-          description: "SQL warehouse for the app"
+        - name: database
+          postgres:
+            branch: ${var.lakebase_branch}
+            database: ${var.lakebase_database}
+            permission: CAN_CONNECT_AND_CREATE
+        - name: sql-warehouse
           sql_warehouse:
             id: ${var.sql_warehouse_id}
-            permission: "CAN_USE"
+            permission: CAN_USE
+        - name: volume
+          uc_securable:
+            securable_type: VOLUME
+            securable_full_name: ${var.catalog_name}.${var.schema_name}.${var.volume_name}
+            permission: WRITE_VOLUME
+        - name: llm-api-key
+          secret:
+            scope: ${var.llm_secret_scope}
+            key: ${var.llm_secret_key}
+            permission: READ
+        # TEST PERSONAS (demo only): see the note on TEST_USER_TOKEN above.
+        - name: test-user-token
+          secret:
+            scope: ${var.llm_secret_scope}
+            key: ${var.test_token_secret_key}
+            permission: READ
       permissions:
-        - user_name: "*"
-          level: "CAN_USE"
+        - group_name: "admins"
+          level: CAN_MANAGE
+        - group_name: "users"
+          level: CAN_USE
 
 targets:
   dev:
+    default: true
     variables:
-      catalog_name: "app_data_dev"
-      schema_name: "app_ontos_dev"
-      volume_name: "app_files_dev"
+      env_name: "DEV"
   prod:
     variables:
-      catalog_name: "app_data_prod"
-      schema_name: "app_ontos_prod"
-      volume_name: "app_files_prod"
+      env_name: "PROD"
